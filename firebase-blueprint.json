@@ -1,0 +1,456 @@
+{
+  "entities": {
+    "ScamAlert": {
+      "title": "ScamAlert",
+      "description": "Verified campus-wide scam alert published by security analysts.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Headline describing the threat."
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Defanged observed domain or sender indicator."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["tuition", "internship", "phishing", "scholarship"],
+          "description": "Attack vector category."
+        },
+        "categoryLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Human-readable category name."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["critical", "high", "medium", "safe"],
+          "description": "Threat severity level."
+        },
+        "severityLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Short severity label."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500,
+          "description": "Summary of the scam tactic and impact."
+        },
+        "reports": {
+          "type": "integer",
+          "description": "Total correlated reports count."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "description": "Investigation or verification status."
+        },
+        "warningSigns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 8,
+          "description": "Verified warning signs observed in the campaign."
+        },
+        "precautions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 8,
+          "description": "Recommended precautions for students."
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the analyst who published the alert."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "domain",
+        "category",
+        "categoryLabel",
+        "severity",
+        "severityLabel",
+        "description",
+        "reports",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScamReport": {
+      "title": "ScamReport",
+      "description": "User-submitted suspicious message or URL queued for analyst triage.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the reporting user."
+        },
+        "trackingCode": {
+          "type": "string",
+          "pattern": "^PD-[0-9]{4}-[0-9]{4}$",
+          "maxLength": 32,
+          "description": "Human-readable tracking ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Report summary title."
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200,
+          "description": "Defanged domain or sender indicator."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Fake Internship", "Tuition / Payment", "Scholarship", "SSO Phishing"],
+          "description": "Reported scam category."
+        },
+        "riskScore": {
+          "type": "integer",
+          "description": "Preliminary risk score (0-100)."
+        },
+        "duplicateMatch": {
+          "type": "integer",
+          "description": "Duplicate cluster similarity percentage (0-100)."
+        },
+        "priorReports": {
+          "type": "integer",
+          "description": "Correlated prior reports count."
+        },
+        "sender": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "description": "Observed sender address or phone number."
+        },
+        "evidenceText": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000,
+          "description": "Submitted message text evidence."
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional filename of attached screenshot evidence."
+        },
+        "reviewerNotes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Analyst review commentary."
+        },
+        "threatGroupKey": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Normalized link or domain grouping key linking duplicate reports."
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the admin reviewer who recorded the latest verdict."
+        },
+        "reviewedByName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the admin reviewer who recorded the latest verdict."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of the latest reviewer decision."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["Pending Review", "Under Investigation", "Safe", "Suspicious", "Confirmed Scam", "Resolved"],
+          "description": "Current triage verdict."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "reporterId",
+        "trackingCode",
+        "title",
+        "domain",
+        "category",
+        "riskScore",
+        "duplicateMatch",
+        "priorReports",
+        "sender",
+        "evidenceText",
+        "reviewerNotes",
+        "verdict",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScanRecord": {
+      "title": "ScanRecord",
+      "description": "Saved Gemini AI threat analysis history entry owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the user who ran the scan."
+        },
+        "targetUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Inspected URL or label."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Risk score from 0 to 100."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["safe", "suspicious", "high_risk"],
+          "description": "Overall threat level."
+        },
+        "verdictLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Short verdict string."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Short finding title."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 600,
+          "description": "Plain-language explanation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "targetUrl",
+        "score",
+        "level",
+        "verdictLabel",
+        "title",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Saved awareness quiz completion record for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the user."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Number of correct answers."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total questions in the quiz."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "correctCount", "totalQuestions", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII display profile for a signed-in campus member.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "User UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Public display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Empty server-managed document marking an admin UID.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether admin privileges are active."
+        }
+      },
+      "required": ["enabled"]
+    },
+    "ThreatGroup": {
+      "title": "ThreatGroup",
+      "description": "Persistent duplicate-grouping record aggregating reports sharing the same normalized link or domain.",
+      "type": "object",
+      "properties": {
+        "groupKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Sanitized Firestore key derived from the normalized link or domain."
+        },
+        "displayDomain": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200,
+          "description": "Defanged domain or indicator displayed in triage and alerts."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Fake Internship", "Tuition / Payment", "Scholarship", "SSO Phishing"],
+          "description": "Primary reported category for the cluster."
+        },
+        "reportCount": {
+          "type": "integer",
+          "description": "Total number of individual reports mapped to this threat group."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Review", "Under Investigation", "Safe", "Suspicious", "Confirmed Scam", "Resolved"],
+          "description": "Latest aggregated status synced with reviewer decisions."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest report or status update."
+        }
+      },
+      "required": ["groupKey", "displayDomain", "category", "reportCount", "status", "updatedAt"]
+    },
+    "PracticeProgress": {
+      "title": "PracticeProgress",
+      "description": "Non-PII Scam Practice Mode leaderboard entry scoped to a signed-in user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "score": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "totalAnswered": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "score", "bestStreak", "totalAnswered", "correctCount", "updatedAt"]
+    },
+    "SelftestDoc": {
+      "title": "SelftestDoc",
+      "description": "Owner-only temporary probe document used by the hidden /selftest diagnostics page.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "marker": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "marker", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/ScamAlert" },
+      "description": "Publicly readable verified campus scam alerts managed by security analysts."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ScamReport" },
+      "description": "User-submitted scam reports visible only to the reporter and campus security admins."
+    },
+    "/threatGroups/{groupKey}": {
+      "schema": { "$ref": "#/entities/ThreatGroup" },
+      "description": "Persistent duplicate-link threat groups linking multiple student reports without exposing reporter PII."
+    },
+    "/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/ScanRecord" },
+      "description": "Private AI threat scan history scoped to each signed-in user."
+    },
+    "/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Private scam awareness quiz score history scoped to each signed-in user."
+    },
+    "/practiceProgress/{uid}": {
+      "schema": { "$ref": "#/entities/PracticeProgress" },
+      "description": "Publicly readable non-PII Scam Practice Mode leaderboard entries."
+    },
+    "/selftest/{uid}": {
+      "schema": { "$ref": "#/entities/SelftestDoc" },
+      "description": "Owner-only self-test probe documents."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User display profile without email/phone PII."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Read-own admin marker document used for RBAC verification."
+    }
+  }
+}

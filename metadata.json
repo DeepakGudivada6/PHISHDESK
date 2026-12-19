@@ -1,0 +1,6 @@
+{
+  "name": "PhishDesk",
+  "description": "Campus Scam Intelligence Platform protecting university communities with AI link inspection, crowd-verified scam alerts, and interactive fraud defense.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

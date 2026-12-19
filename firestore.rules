@@ -1,0 +1,373 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sathwikgundu70@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validation blueprint: ScamAlert
+    function isValidAlert(data) {
+      return data.keys().hasAll([
+          'title', 'domain', 'category', 'categoryLabel',
+          'severity', 'severityLabel', 'description',
+          'reports', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'domain', 'category', 'categoryLabel',
+          'severity', 'severityLabel', 'description',
+          'reports', 'status', 'warningSigns', 'precautions',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedString(data.title, 3, 140)
+        && isBoundedString(data.domain, 3, 200)
+        && data.category in ['tuition', 'internship', 'phishing', 'scholarship']
+        && isBoundedString(data.categoryLabel, 2, 60)
+        && data.severity in ['critical', 'high', 'medium', 'safe']
+        && isBoundedString(data.severityLabel, 3, 60)
+        && isBoundedString(data.description, 5, 500)
+        && data.reports is int && data.reports >= 1 && data.reports <= 1000000
+        && isBoundedString(data.status, 3, 80)
+        && (!('warningSigns' in data) || (data.warningSigns is list && data.warningSigns.size() <= 8))
+        && (!('precautions' in data) || (data.precautions is list && data.precautions.size() <= 8))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: ScamReport
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'reporterId', 'trackingCode', 'title', 'domain', 'category',
+          'riskScore', 'duplicateMatch', 'priorReports', 'sender',
+          'evidenceText', 'reviewerNotes', 'verdict', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reporterId', 'trackingCode', 'title', 'domain', 'category',
+          'riskScore', 'duplicateMatch', 'priorReports', 'sender',
+          'evidenceText', 'attachmentName', 'threatGroupKey',
+          'reviewerNotes', 'reviewedByUid', 'reviewedByName', 'reviewedAt',
+          'verdict', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.reporterId)
+        && data.trackingCode is string && data.trackingCode.size() <= 32 && data.trackingCode.matches('^PD-[0-9]{4}-[0-9]{4}$')
+        && isBoundedString(data.title, 3, 140)
+        && isBoundedString(data.domain, 2, 200)
+        && data.category in ['Fake Internship', 'Tuition / Payment', 'Scholarship', 'SSO Phishing']
+        && data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
+        && data.duplicateMatch is int && data.duplicateMatch >= 0 && data.duplicateMatch <= 100
+        && data.priorReports is int && data.priorReports >= 0 && data.priorReports <= 100000
+        && isBoundedString(data.sender, 2, 160)
+        && isBoundedString(data.evidenceText, 5, 2000)
+        && (!('attachmentName' in data) || isBoundedString(data.attachmentName, 0, 160))
+        && (!('threatGroupKey' in data) || isBoundedString(data.threatGroupKey, 0, 128))
+        && isBoundedString(data.reviewerNotes, 0, 1000)
+        && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+        && (!('reviewedByName' in data) || isBoundedString(data.reviewedByName, 1, 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.verdict in ['Pending Review', 'Under Investigation', 'Safe', 'Suspicious', 'Confirmed Scam', 'Resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: ThreatGroup (persistent duplicate URL grouping)
+    function isValidThreatGroup(data) {
+      return data.keys().hasAll([
+          'normalizedKey', 'displayDomain', 'reportCount',
+          'highestRisk', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'normalizedKey', 'displayDomain', 'reportCount',
+          'highestRisk', 'status', 'latestCategory', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedString(data.normalizedKey, 1, 128)
+        && isBoundedString(data.displayDomain, 2, 200)
+        && data.reportCount is int && data.reportCount >= 1 && data.reportCount <= 100000
+        && data.highestRisk is int && data.highestRisk >= 0 && data.highestRisk <= 100
+        && data.status in ['Pending Review', 'Under Investigation', 'Safe', 'Suspicious', 'Confirmed Scam', 'Resolved']
+        && (!('latestCategory' in data) || isBoundedString(data.latestCategory, 2, 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: ScanRecord
+    function isValidScan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'targetUrl', 'score', 'level',
+          'verdictLabel', 'title', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'targetUrl', 'score', 'level',
+          'verdictLabel', 'title', 'summary', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && isBoundedString(data.targetUrl, 0, 500)
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.level in ['safe', 'suspicious', 'high_risk']
+        && isBoundedString(data.verdictLabel, 2, 60)
+        && isBoundedString(data.title, 3, 160)
+        && isBoundedString(data.summary, 5, 600)
+        && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: QuizAttempt
+    function isValidQuizAttempt(data) {
+      return data.keys().hasAll(['ownerId', 'correctCount', 'totalQuestions', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'correctCount', 'totalQuestions', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 20
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 20
+        && data.correctCount <= data.totalQuestions
+        && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: UserProfile
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && isBoundedString(data.displayName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: PracticeProgress (non-PII leaderboard entry)
+    function isValidPracticeProgress(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'score', 'bestStreak',
+          'totalAnswered', 'correctCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'score', 'bestStreak',
+          'totalAnswered', 'correctCount', 'updatedAt'
+        ])
+        && data.uid == uid
+        && isBoundedString(data.displayName, 1, 80)
+        && data.score is int && data.score >= 0 && data.score <= 100000
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 10000
+        && data.totalAnswered is int && data.totalAnswered >= 0 && data.totalAnswered <= 10000
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.totalAnswered
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: SelftestDoc (owner-only self-test probe)
+    function isValidSelftestDoc(data, uid) {
+      return data.keys().hasAll(['ownerId', 'marker', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'marker', 'createdAt'])
+        && data.ownerId == uid
+        && isBoundedString(data.marker, 1, 64)
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connectivity check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Admin marker documents (server-managed only)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list, write: if false;
+    }
+
+    // Public verified campus scam alerts
+    match /alerts/{alertId} {
+      allow get: if isValidId(alertId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(alertId)
+        && isValidAlert(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(alertId)
+        && isValidAlert(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'domain', 'category', 'categoryLabel',
+          'severity', 'severityLabel', 'description',
+          'reports', 'status', 'warningSigns', 'precautions', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(alertId);
+    }
+
+    // Persistent duplicate URL threat groups (authenticated create/increment, admin status updates)
+    match /threatGroups/{groupKey} {
+      allow get: if isSignedIn() && isValidId(groupKey);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(groupKey)
+        && isValidThreatGroup(incoming())
+        && incoming().reportCount == 1
+        && incoming().status == 'Pending Review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(groupKey)
+        && isValidThreatGroup(incoming())
+        && incoming().normalizedKey == existing().normalizedKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && incoming().reportCount == existing().reportCount + 1
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reportCount', 'highestRisk', 'latestCategory', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(groupKey);
+    }
+
+    // Submitted scam reports (reporter + admin only)
+    match /reports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (existing().reporterId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().reporterId == request.auth.uid
+        && incoming().verdict == 'Pending Review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().reporterId == existing().reporterId
+        && incoming().trackingCode == existing().trackingCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verdict', 'reviewerNotes', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // Private AI scan history
+    match /scans/{scanId} {
+      allow get: if isSignedIn()
+        && isValidId(scanId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(scanId)
+        && isValidScan(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(scanId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Private awareness quiz scores
+    match /quizAttempts/{attemptId} {
+      allow get: if isSignedIn()
+        && isValidId(attemptId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(attemptId)
+        && isValidQuizAttempt(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(attemptId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Non-PII user display profiles
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // Public non-PII Scam Practice Mode leaderboard (owner write only)
+    match /practiceProgress/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create, update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPracticeProgress(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Owner-only self-test collection for /selftest verification
+    match /selftest/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create, update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidSelftestDoc(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+    }
+  }
+}
