@@ -61,7 +61,7 @@ export const ScamPracticePanel: React.FC<ScamPracticePanelProps> = ({ user, onSi
 
   const toggleChip = (chipId: string) => {
     if (lastResult) return;
-    soundEngine.play('click');
+    soundEngine.play('tap');
     setSelectedChips((prev) =>
       prev.includes(chipId) ? prev.filter((id) => id !== chipId) : [...prev, chipId],
     );
@@ -81,9 +81,9 @@ export const ScamPracticePanel: React.FC<ScamPracticePanelProps> = ({ user, onSi
     });
 
     if (outcome.verdictCorrect) {
-      soundEngine.play('safe');
+      soundEngine.play(outcome.nextStats.streak >= 2 ? 'streak' : 'quizCorrect');
     } else {
-      soundEngine.play('suspicious');
+      soundEngine.play('quizWrong');
     }
 
     if (user && navigator.onLine) {
@@ -113,7 +113,7 @@ export const ScamPracticePanel: React.FC<ScamPracticePanelProps> = ({ user, onSi
   };
 
   const handleReset = () => {
-    soundEngine.play('click');
+    soundEngine.play('reset');
     const fresh: PracticeLocalStats = {
       totalAnswered: 0,
       correctCount: 0,

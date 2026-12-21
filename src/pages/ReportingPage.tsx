@@ -23,6 +23,7 @@ import {
   normalizeDomain,
 } from '../lib/ruleEngine';
 import { AppShell } from '../components/AppShell';
+import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
 
 interface ReportingPageProps {
@@ -79,6 +80,8 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
   const [lookupMiss, setLookupMiss] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitPercent, setSubmitPercent] = useState(0);
+  const [submitStage, setSubmitStage] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -195,8 +198,18 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
     };
 
     setSubmitting(true);
+    setSubmitPercent(25);
+    setSubmitStage('Screening warning signs with rule engine...');
+    soundEngine.play('scanTick');
+    const t1 = window.setTimeout(() => {
+      setSubmitPercent(62);
+      setSubmitStage('Grouping duplicate links & saving report...');
+      soundEngine.play('scanTick');
+    }, 180);
     try {
       await onSubmitReport(newTicket);
+      setSubmitPercent(100);
+      setSubmitStage('Report saved & tracking ID issued');
       setTrackId(newId);
       setTrackedTicket(newTicket);
       setLookupMiss(false);
@@ -204,11 +217,15 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
       setReportUrl('');
       setReportMsg('');
       clearScreenshot();
+      soundEngine.play('complete');
       soundEngine.play('submit');
     } catch (err) {
+      setSubmitPercent(0);
+      setSubmitStage('');
       setErrorMsg(err instanceof Error ? err.message : 'Could not save report.');
-      soundEngine.play('suspicious');
+      soundEngine.play('error');
     } finally {
+      window.clearTimeout(t1);
       setSubmitting(false);
     }
   };
@@ -473,13 +490,22 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
                 </div>
               )}
 
+              {(submitting || submitPercent > 0) && (
+                <ScanProgressBar
+                  percent={submitPercent}
+                  label={submitStage}
+                  accent={errorMsg ? 'error' : 'primary'}
+                  compact
+                />
+              )}
+
               <button
                 type="submit"
                 disabled={submitting}
                 className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-11 rounded bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container hover:text-on-primary-container transition-colors disabled:opacity-60"
               >
                 <Send className="w-4 h-4" />
-                <span>{submitting ? 'Saving to Database...' : 'Submit Scam Report'}</span>
+                <span>{submitting ? `Saving... ${submitPercent}%` : 'Submit Scam Report'}</span>
               </button>
             </form>
           </section>
@@ -533,20 +559,46 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
                 </div>
               )}
 
-              <div className="bg-surface-container-lowest border border-outline-variant rounded p-4 flex flex-col gap-1">
-                <span className="text-xs font-semibold text-on-surface-variant">Tracking ID</span>
-                <span className="font-mono text-xl font-semibold text-primary tabular-nums">
-                  {activeTracked ? activeTracked.trackingCode || activeTracked.id : trackId}
-                </span>
+              <div className="bg-surface-container-lowest border border-outline-variant rounded p-4 flex flex-col gap-2">
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-semibold text-on-surface-variant">Tracking ID</span>
+                  <span className="font-mono text-xl font-semibold text-primary tabular-nums">
+                    {activeTracked ? activeTracked.trackingCode || activeTracked.id : trackId}
+                  </span>
+                  {activeTracked && (
+                    <>
+                      <span className="text-sm text-on-surface-variant">
+                        Category: {activeTracked.category}
+                      </span>
+                      <span className="font-mono text-xs text-outline truncate">
+                        {activeTracked.domain}
+                      </span>
+                    </>
+                  )}
+                </div>
                 {activeTracked && (
-                  <>
-                    <span className="text-sm text-on-surface-variant">
-                      Category: {activeTracked.category}
-                    </span>
-                    <span className="font-mono text-xs text-outline truncate">
-                      {activeTracked.domain}
-                    </span>
-                  </>
+                  <ScanProgressBar
+                    percent={
+                      activeTracked.verdict === 'Safe' || activeTracked.verdict === 'Resolved'
+                        ? 100
+                        : activeTracked.verdict === 'Confirmed Scam'
+                          ? 95
+                          : activeTracked.verdict === 'Suspicious'
+                            ? 80
+                            : activeTracked.verdict === 'Under Investigation'
+                              ? 60
+                              : 25
+                    }
+                    label={`Status: ${activeTracked.verdict}`}
+                    accent={
+                      activeTracked.verdict === 'Confirmed Scam'
+                        ? 'error'
+                        : activeTracked.verdict === 'Safe' || activeTracked.verdict === 'Resolved'
+                          ? 'primary'
+                          : 'secondary'
+                    }
+                    compact
+                  />
                 )}
               </div>
 

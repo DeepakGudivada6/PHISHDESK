@@ -23,6 +23,7 @@ import { analyzeWithScamEngine } from '../lib/scamEngine';
 import { decodeQrFromFile, runLocalOcr } from '../lib/localMediaInspect';
 import { ScamPracticePanel } from '../components/ScamPracticePanel';
 import { AppShell } from '../components/AppShell';
+import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
 
 type SandboxTab = 'xray' | 'practice' | 'media';
@@ -70,11 +71,15 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
     const initial = inspectLinkLocally('https://portal-pay.net');
     return initial.ok ? initial : null;
   });
+  const [xrayPercent, setXrayPercent] = useState<number>(100);
+  const [xrayStage, setXrayStage] = useState<string>('Ready · 100% local');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Local OCR / QR state
   const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaPercent, setMediaPercent] = useState(0);
+  const [mediaStage, setMediaStage] = useState('Choose an image or QR code to scan locally');
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [qrDecoded, setQrDecoded] = useState<string | null>(null);
   const [ocrText, setOcrText] = useState<string | null>(null);
@@ -105,24 +110,40 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
   const handleInspect = (targetUrl?: string) => {
     const raw = (targetUrl ?? urlInput).trim();
     setErrorMsg(null);
+    setXrayPercent(20);
+    setXrayStage('Parsing URL syntax locally...');
     soundEngine.play('radarPing');
 
     const res = inspectLinkLocally(raw);
     if (!res.ok) {
       setXrayResult(null);
+      setXrayPercent(100);
+      setXrayStage('Validation failed');
       setErrorMsg(res.error);
-      soundEngine.play('suspicious');
+      soundEngine.play('error');
       return;
     }
 
-    setXrayResult(res);
-    if (res.riskScore >= 50) {
-      soundEngine.play('alert');
-    } else if (res.verdict === 'Suspicious') {
-      soundEngine.play('suspicious');
-    } else {
-      soundEngine.play('safe');
-    }
+    setXrayPercent(55);
+    setXrayStage('Checking TLD, punycode, IP & shorteners...');
+    soundEngine.play('scanTick');
+    window.setTimeout(() => {
+      setXrayPercent(85);
+      setXrayStage('Scoring lookalike & spoofing signals...');
+    }, 80);
+    window.setTimeout(() => {
+      setXrayResult(res);
+      setXrayPercent(100);
+      setXrayStage(`Link X-Ray complete · ${res.verdict}`);
+      soundEngine.play('complete');
+      if (res.riskScore >= 50) {
+        soundEngine.play('alert');
+      } else if (res.verdict === 'Suspicious') {
+        soundEngine.play('suspicious');
+      } else {
+        soundEngine.play('safe');
+      }
+    }, 160);
   };
 
   const handleCopyDefanged = async () => {
@@ -130,7 +151,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
     try {
       await navigator.clipboard.writeText(xrayResult.defangedFull);
       setCopied(true);
-      soundEngine.play('click');
+      soundEngine.play('copy');
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // clipboard unavailable
@@ -145,14 +166,36 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
     setOcrText(null);
     if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type)) {
       setMediaError('Please select a PNG, JPG, JPEG, or WebP image.');
+      soundEngine.play('error');
       return;
     }
     setMediaBusy(true);
+    setMediaPercent(5);
+    setMediaStage('Preparing local OCR & QR engines...');
     soundEngine.play('radarPing');
     try {
+      let qrPct = 0;
+      let ocrPct = 0;
+      let lastTick = 0;
+      const updateCombined = (stage: string) => {
+        const avg = Math.round(qrPct * 0.2 + ocrPct * 0.8);
+        setMediaPercent(avg);
+        setMediaStage(stage);
+        if (avg >= lastTick + 25 && avg < 100) {
+          lastTick = avg;
+          soundEngine.play('scanTick');
+        }
+      };
+
       const [qrRes, textRes] = await Promise.allSettled([
-        decodeQrFromFile(file),
-        runLocalOcr(file),
+        decodeQrFromFile(file, (pct, stage) => {
+          qrPct = pct;
+          updateCombined(stage);
+        }),
+        runLocalOcr(file, (pct, stage) => {
+          ocrPct = pct;
+          updateCombined(stage);
+        }),
       ]);
       if (qrRes.status === 'fulfilled' && qrRes.value) {
         setQrDecoded(qrRes.value);
@@ -160,16 +203,23 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
       if (textRes.status === 'fulfilled' && textRes.value) {
         setOcrText(textRes.value);
       }
+      setMediaPercent(100);
       if (
         (qrRes.status !== 'fulfilled' || !qrRes.value) &&
         (textRes.status !== 'fulfilled' || !textRes.value)
       ) {
+        setMediaStage('Scan complete — no text or QR found');
         setMediaError('No readable text or QR code found in that image.');
+        soundEngine.play('suspicious');
       } else {
-        soundEngine.play('safe');
+        setMediaStage('Local OCR & QR scan complete');
+        soundEngine.play('complete');
       }
     } catch (err) {
+      setMediaPercent(100);
+      setMediaStage('Image scan failed');
       setMediaError(err instanceof Error ? err.message : 'Unable to inspect image locally.');
+      soundEngine.play('error');
     } finally {
       setMediaBusy(false);
     }
@@ -255,7 +305,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
               role="tab"
               aria-selected={activeTab === 'xray'}
               onClick={() => {
-                soundEngine.play('click');
+                soundEngine.play('tap');
                 setActiveTab('xray');
               }}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded border text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -272,7 +322,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
               role="tab"
               aria-selected={activeTab === 'practice'}
               onClick={() => {
-                soundEngine.play('click');
+                soundEngine.play('tap');
                 setActiveTab('practice');
               }}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded border text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -289,7 +339,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
               role="tab"
               aria-selected={activeTab === 'media'}
               onClick={() => {
-                soundEngine.play('click');
+                soundEngine.play('tap');
                 setActiveTab('media');
               }}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded border text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -363,6 +413,13 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
                   X-Ray Link
                 </button>
               </div>
+
+              <ScanProgressBar
+                percent={xrayPercent}
+                label={xrayStage}
+                accent={errorMsg ? 'error' : xrayResult?.verdict === 'Suspicious' ? 'secondary' : 'primary'}
+                compact
+              />
 
               {errorMsg && (
                 <p className="text-xs text-error bg-error/10 border border-error/40 rounded px-3 py-2" role="alert">
@@ -576,6 +633,14 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
                 />
               </label>
             </div>
+
+            {(mediaBusy || mediaPercent > 0) && (
+              <ScanProgressBar
+                percent={mediaPercent}
+                label={mediaStage}
+                accent={mediaError ? 'secondary' : 'primary'}
+              />
+            )}
 
             {mediaError && <p className="text-xs text-error">{mediaError}</p>}
 

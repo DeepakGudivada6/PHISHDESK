@@ -1,24 +1,34 @@
-// Hybrid audio engine using the uploaded PhishDesk MP3 sound effects
-// paired with subtle Web Audio cues for threat verdicts and quiz feedback.
+// Zero-delay Web Audio Buffer Engine for PhishDesk.
+// Uses silence-trimmed, loudness-normalized MP3s pre-decoded into AudioBuffers
+// (plus sample-level dead-air trimming) and crisp synthesized tactical cues.
 
 export const AUDIO_FILES = {
-  radar: '/assets/aistudio/wefgf-radar-425737_8644538c.mp3',
-  shield: '/assets/aistudio/vadim_makes_sound-sci-fi-energy-shield-activation-3-614162_eaf73bbc.mp3',
-  whoosh: '/assets/aistudio/dragon-studio-whoosh-cinematic-376875_ea7eefa6.mp3',
-  click: '/assets/aistudio/audley_fergine-ui-mouse-click-366460_e61d0f6c.mp3',
+  radar: '/assets/aistudio/trimmed/radar.mp3',
+  radarPing: '/assets/aistudio/trimmed/radar_ping.mp3',
+  shield: '/assets/aistudio/trimmed/shield.mp3',
+  whoosh: '/assets/aistudio/trimmed/whoosh.mp3',
+  click: '/assets/aistudio/trimmed/click.mp3',
 } as const;
 
 export type SoundName =
   | 'click'
+  | 'tap'
   | 'nav'
   | 'whoosh'
   | 'radarPing'
+  | 'radarBurst'
   | 'shieldActivate'
   | 'scanSweep'
+  | 'scanTick'
+  | 'complete'
   | 'safe'
   | 'suspicious'
   | 'alert'
+  | 'error'
   | 'submit'
+  | 'copy'
+  | 'reset'
+  | 'streak'
   | 'quizCorrect'
   | 'quizWrong'
   | 'toggleOn'
@@ -30,37 +40,90 @@ export interface SoundMeta {
   description: string;
   accent: 'primary' | 'secondary' | 'error';
   custom?: boolean;
+  isNew?: boolean;
 }
 
 export const SOUND_CATALOG: SoundMeta[] = [
-  { id: 'radarPing', label: 'Radar Ping', description: 'Uploaded sonar pulse for scans & shield radar', accent: 'primary', custom: true },
-  { id: 'shieldActivate', label: 'Shield Activation', description: 'Uploaded energy shield power-up cue', accent: 'primary', custom: true },
-  { id: 'whoosh', label: 'Cinematic Whoosh', description: 'Uploaded transition swoosh for views & sweeps', accent: 'secondary', custom: true },
-  { id: 'click', label: 'UI Mouse Click', description: 'Uploaded tactile click for buttons & filters', accent: 'secondary', custom: true },
-  { id: 'safe', label: 'Verified Safe', description: 'Energy shield cue + harmonic safe chord', accent: 'primary' },
+  { id: 'click', label: 'UI Click (Trimmed)', description: 'Zero-gap 70ms tactile click for buttons & options', accent: 'secondary', custom: true },
+  { id: 'radarPing', label: 'Single Radar Ping', description: 'Tight 190ms sonar pulse extracted from your radar MP3', accent: 'primary', custom: true, isNew: true },
+  { id: 'radarBurst', label: 'Radar Burst (Trimmed)', description: 'Dead-air stripped multi-ping radar sweep', accent: 'primary', custom: true },
+  { id: 'shieldActivate', label: 'Shield Activation (Trimmed)', description: 'Trimmed & normalized energy shield power-up', accent: 'primary', custom: true },
+  { id: 'whoosh', label: 'Cinematic Whoosh (Trimmed)', description: '288ms leading silence removed for instant transitions', accent: 'secondary', custom: true },
+  { id: 'tap', label: 'Micro Option Tap', description: 'Ultra-snappy synthesized switch for tabs & filters', accent: 'secondary', isNew: true },
+  { id: 'scanTick', label: 'Scan Progress Tick', description: 'Subtle milestone pulse at 25% / 50% / 75%', accent: 'primary', isNew: true },
+  { id: 'complete', label: 'Scan 100% Complete', description: 'Clean emerald chime when processing finishes', accent: 'primary', isNew: true },
+  { id: 'copy', label: 'Copy Snap', description: 'Crisp pop when copying links, IDs, or reports', accent: 'primary', isNew: true },
+  { id: 'streak', label: 'Practice Streak', description: 'Rising harmonic arpeggio for streaks & combos', accent: 'primary', isNew: true },
+  { id: 'error', label: 'Validation Error', description: 'Short low buzz for invalid links or empty fields', accent: 'error', isNew: true },
+  { id: 'reset', label: 'Clear / Reset', description: 'Gentle downward tick for clearing filters & resets', accent: 'secondary', isNew: true },
+  { id: 'safe', label: 'Verified Safe', description: 'Shield cue + harmonic safe chord', accent: 'primary' },
   { id: 'suspicious', label: 'Suspicious Warning', description: 'Cautious double-tone warning interval', accent: 'secondary' },
   { id: 'alert', label: 'High-Risk Threat Alert', description: 'Urgent radar warning + alarm pulse', accent: 'error' },
-  { id: 'submit', label: 'Report Submitted', description: 'Shield activation + confirmation pulse', accent: 'primary' },
+  { id: 'submit', label: 'Report Submitted', description: 'Shield activation + confirmation sweep', accent: 'primary' },
   { id: 'quizCorrect', label: 'Quiz Correct', description: 'Bright chime for accurate defense picks', accent: 'primary' },
   { id: 'quizWrong', label: 'Quiz Retry', description: 'Muted tone for incorrect answers', accent: 'error' },
 ];
 
 type AudioFileKey = keyof typeof AUDIO_FILES;
 
+/**
+ * Strips any remaining leading/trailing silence at the PCM sample level
+ * so playback starts at the exact first audible sample with zero latency.
+ */
+function trimBufferSilence(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  threshold = 0.004,
+): AudioBuffer {
+  const numChannels = buffer.numberOfChannels;
+  const length = buffer.length;
+  let startSample = 0;
+  let endSample = length - 1;
+
+  outerStart: for (let i = 0; i < length; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      if (Math.abs(buffer.getChannelData(ch)[i]) > threshold) {
+        startSample = Math.max(0, i - 8);
+        break outerStart;
+      }
+    }
+  }
+
+  outerEnd: for (let i = length - 1; i > startSample; i--) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      if (Math.abs(buffer.getChannelData(ch)[i]) > threshold) {
+        endSample = Math.min(length - 1, i + 16);
+        break outerEnd;
+      }
+    }
+  }
+
+  const trimmedLength = Math.max(1, endSample - startSample + 1);
+  if (trimmedLength >= length - 32) return buffer;
+
+  const trimmed = ctx.createBuffer(numChannels, trimmedLength, buffer.sampleRate);
+  for (let ch = 0; ch < numChannels; ch++) {
+    const src = buffer.getChannelData(ch);
+    const dst = trimmed.getChannelData(ch);
+    dst.set(src.subarray(startSample, endSample + 1));
+  }
+  return trimmed;
+}
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
   private scanTimer: number | null = null;
   private masterGain: GainNode | null = null;
-  private volume = 0.65;
-  private buffers = new Map<AudioFileKey, HTMLAudioElement>();
+  private volume = 0.7;
+  private audioBuffers = new Map<AudioFileKey, AudioBuffer>();
+  private loadingPromise: Promise<void> | null = null;
+  private fallbackEls = new Map<AudioFileKey, HTMLAudioElement>();
 
   constructor() {
     if (typeof window !== 'undefined') {
       const saved = window.localStorage.getItem('phishdesk_sound_enabled');
-      if (saved !== null) {
-        this.enabled = saved === 'true';
-      }
+      if (saved !== null) this.enabled = saved === 'true';
       const savedVol = window.localStorage.getItem('phishdesk_sound_volume');
       if (savedVol !== null) {
         const parsed = Number(savedVol);
@@ -68,31 +131,126 @@ class SoundEngine {
           this.volume = parsed;
         }
       }
-      this.preloadFiles();
+
+      // Immediately unlock AudioContext & preload decoded buffers on very first interaction
+      const unlock = () => {
+        this.ensureContext();
+        this.preloadBuffers();
+      };
+      window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+      window.addEventListener('touchstart', unlock, { passive: true, once: true });
+      window.addEventListener('keydown', unlock, { passive: true, once: true });
+
+      // Begin pre-fetching raw fallback elements immediately
+      (Object.keys(AUDIO_FILES) as AudioFileKey[]).forEach((key) => {
+        const el = new Audio(AUDIO_FILES[key]);
+        el.preload = 'auto';
+        el.volume = this.volume;
+        this.fallbackEls.set(key, el);
+      });
     }
   }
 
-  private preloadFiles(): void {
-    (Object.keys(AUDIO_FILES) as AudioFileKey[]).forEach((key) => {
-      const audio = new Audio(AUDIO_FILES[key]);
-      audio.preload = 'auto';
-      audio.volume = this.volume;
-      this.buffers.set(key, audio);
-    });
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.volume * 0.85;
+      this.masterGain.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    if (!this.loadingPromise) {
+      this.preloadBuffers();
+    }
+    return this.ctx;
   }
 
-  private playFile(key: AudioFileKey, volumeScale = 1, playbackRate = 1): void {
+  private preloadBuffers(): void {
+    if (this.loadingPromise || typeof window === 'undefined') return;
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    this.loadingPromise = Promise.all(
+      (Object.keys(AUDIO_FILES) as AudioFileKey[]).map(async (key) => {
+        try {
+          const res = await fetch(AUDIO_FILES[key]);
+          if (!res.ok) return;
+          const arrayBuf = await res.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(arrayBuf);
+          this.audioBuffers.set(key, trimBufferSilence(ctx, decoded));
+        } catch {
+          // Fallback HTMLAudioElement stays available
+        }
+      }),
+    ).then(() => undefined);
+  }
+
+  private playBuffer(key: AudioFileKey, volumeScale = 1, playbackRate = 1, startOffset = 0): void {
     if (typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    const buf = this.audioBuffers.get(key);
+
+    if (ctx && this.masterGain && buf) {
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.playbackRate.value = playbackRate;
+        const gain = ctx.createGain();
+        gain.gain.value = Math.max(0, Math.min(1.5, volumeScale));
+        src.connect(gain);
+        gain.connect(this.masterGain);
+        src.start(ctx.currentTime + startOffset);
+        return;
+      } catch {
+        // fall through to element fallback
+      }
+    }
+
+    // Immediate fallback if buffer is still decoding on the very first millisecond
     try {
-      const src = AUDIO_FILES[key];
-      const base = this.buffers.get(key);
-      const node = base ? (base.cloneNode(true) as HTMLAudioElement) : new Audio(src);
+      const base = this.fallbackEls.get(key);
+      const node = base ? (base.cloneNode(true) as HTMLAudioElement) : new Audio(AUDIO_FILES[key]);
       node.volume = Math.max(0, Math.min(1, this.volume * volumeScale));
       node.playbackRate = playbackRate;
       node.play().catch(() => {});
     } catch {
-      // Ignore autoplay restriction errors before user gesture
+      // ignore autoplay block before gesture
     }
+  }
+
+  private tone(
+    freq: number,
+    endFreq: number,
+    duration: number,
+    type: OscillatorType,
+    gainPeak: number,
+    startOffset = 0,
+    attack = 0.004,
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+    }
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + duration + 0.015);
   }
 
   public isEnabled(): boolean {
@@ -118,9 +276,9 @@ class SoundEngine {
   public setVolume(next: number): void {
     this.volume = Math.max(0, Math.min(1, next));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume * 0.55, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(this.volume * 0.85, this.ctx.currentTime, 0.01);
     }
-    this.buffers.forEach((audio) => {
+    this.fallbackEls.forEach((audio) => {
       audio.volume = this.volume;
     });
     if (typeof window !== 'undefined') {
@@ -128,62 +286,16 @@ class SoundEngine {
     }
   }
 
-  private ensureContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.volume * 0.55;
-      this.masterGain.connect(this.ctx.destination);
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
-  }
-
-  private tone(
-    freq: number,
-    endFreq: number,
-    duration: number,
-    type: OscillatorType,
-    gainPeak: number,
-    startOffset = 0,
-    attack = 0.008,
-  ): void {
-    const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) return;
-    const now = ctx.currentTime + startOffset;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (endFreq !== freq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
-    }
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak, now + attack);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
-  }
-
   public startScanLoop(): void {
     if (!this.enabled) return;
     this.stopScanLoop();
-    this.playFile('whoosh', 0.65, 1.05);
-    this.playFile('radar', 0.85, 1);
+    this.playBuffer('whoosh', 0.55, 1.15);
+    this.playBuffer('radarPing', 0.85, 1);
     this.scanTimer = window.setInterval(() => {
       if (this.enabled) {
-        this.playFile('radar', 0.65, 1.04);
+        this.playBuffer('radarPing', 0.6, 1.08);
       }
-    }, 1800);
+    }, 950);
   }
 
   public stopScanLoop(): void {
@@ -198,74 +310,120 @@ class SoundEngine {
 
     switch (name) {
       case 'click':
-        this.playFile('click', 0.75, 1);
+        this.playBuffer('click', 0.85, 1.0);
+        this.tone(1600, 900, 0.028, 'triangle', 0.07, 0, 0.002);
+        break;
+
+      case 'tap':
+        // Instant zero-latency tactile tick for chips, tabs & filters
+        this.tone(1240, 620, 0.04, 'sine', 0.14, 0, 0.002);
+        this.playBuffer('click', 0.45, 1.18);
         break;
 
       case 'nav':
-        this.playFile('whoosh', 0.45, 1.15);
+        this.playBuffer('whoosh', 0.45, 1.25);
+        this.tone(680, 960, 0.06, 'sine', 0.08, 0, 0.003);
         break;
 
       case 'whoosh':
-        this.playFile('whoosh', 0.85, 1);
+        this.playBuffer('whoosh', 0.85, 1.05);
         break;
 
       case 'radarPing':
-        this.playFile('radar', 0.9, 1);
+        this.playBuffer('radarPing', 0.95, 1.0);
+        break;
+
+      case 'radarBurst':
+        this.playBuffer('radar', 0.9, 1.0);
         break;
 
       case 'shieldActivate':
-        this.playFile('shield', 0.9, 1);
+        this.playBuffer('shield', 0.9, 1.05);
+        break;
+
+      case 'scanTick':
+        // Subtle crisp live progress milestone tick
+        this.tone(880, 1180, 0.05, 'sine', 0.09, 0, 0.002);
+        break;
+
+      case 'complete':
+        // Emerald 100% completion confirmation chime
+        this.tone(659.25, 659.25, 0.14, 'sine', 0.16, 0, 0.003);
+        this.tone(987.77, 1046.5, 0.24, 'sine', 0.18, 0.07, 0.003);
+        break;
+
+      case 'copy':
+        this.tone(1040, 1560, 0.065, 'triangle', 0.13, 0, 0.002);
+        this.playBuffer('click', 0.5, 1.28);
+        break;
+
+      case 'reset':
+        this.tone(620, 310, 0.09, 'sine', 0.11, 0, 0.002);
+        break;
+
+      case 'streak':
+        this.tone(523.25, 523.25, 0.11, 'triangle', 0.16, 0, 0.003);
+        this.tone(659.25, 659.25, 0.12, 'triangle', 0.16, 0.065, 0.003);
+        this.tone(783.99, 783.99, 0.14, 'triangle', 0.17, 0.13, 0.003);
+        this.tone(1046.5, 1046.5, 0.24, 'sine', 0.19, 0.195, 0.003);
+        break;
+
+      case 'error':
+        this.tone(190, 130, 0.14, 'sawtooth', 0.12, 0, 0.003);
+        this.tone(150, 110, 0.16, 'triangle', 0.14, 0.09, 0.003);
         break;
 
       case 'toggleOn':
-        this.playFile('shield', 0.65, 1.08);
+        this.playBuffer('shield', 0.65, 1.12);
+        this.tone(660, 990, 0.09, 'sine', 0.11, 0, 0.003);
         break;
 
       case 'toggleOff':
-        this.playFile('click', 0.7, 0.8);
+        this.playBuffer('click', 0.7, 0.78);
+        this.tone(480, 260, 0.08, 'sine', 0.09, 0, 0.003);
         break;
 
       case 'scanSweep':
-        this.playFile('whoosh', 0.75, 1.0);
-        this.playFile('radar', 0.8, 1.0);
+        this.playBuffer('whoosh', 0.7, 1.15);
+        this.playBuffer('radarPing', 0.85, 1.0);
         break;
 
       case 'safe':
-        this.playFile('shield', 0.6, 1.05);
-        this.tone(523.25, 523.25, 0.3, 'sine', 0.16, 0.08);
-        this.tone(659.25, 659.25, 0.36, 'sine', 0.15, 0.16);
-        this.tone(783.99, 783.99, 0.48, 'sine', 0.14, 0.24);
+        this.playBuffer('shield', 0.55, 1.08);
+        this.tone(523.25, 523.25, 0.24, 'sine', 0.15, 0.0, 0.004);
+        this.tone(659.25, 659.25, 0.28, 'sine', 0.15, 0.08, 0.004);
+        this.tone(783.99, 783.99, 0.36, 'sine', 0.14, 0.16, 0.004);
         break;
 
       case 'suspicious':
-        this.playFile('radar', 0.55, 0.9);
-        this.tone(466.16, 440, 0.18, 'triangle', 0.2, 0.05);
-        this.tone(392, 370, 0.28, 'triangle', 0.18, 0.24);
+        this.playBuffer('radarPing', 0.6, 0.88);
+        this.tone(466.16, 440, 0.14, 'triangle', 0.18, 0.0, 0.003);
+        this.tone(392, 370, 0.2, 'triangle', 0.17, 0.16, 0.003);
         break;
 
       case 'alert':
-        this.playFile('radar', 0.65, 1.05);
-        this.tone(880, 620, 0.16, 'sawtooth', 0.13, 0, 0.01);
-        this.tone(880, 620, 0.16, 'sawtooth', 0.13, 0.19, 0.01);
-        this.tone(220, 155, 0.36, 'triangle', 0.2, 0.38, 0.02);
+        this.playBuffer('radarPing', 0.7, 1.08);
+        this.tone(880, 620, 0.13, 'sawtooth', 0.13, 0, 0.003);
+        this.tone(880, 620, 0.13, 'sawtooth', 0.13, 0.15, 0.003);
+        this.tone(220, 155, 0.28, 'triangle', 0.18, 0.31, 0.006);
         break;
 
       case 'submit':
-        this.playFile('shield', 0.8, 1);
-        this.tone(523.25, 659.25, 0.18, 'sine', 0.14, 0.12);
-        this.tone(783.99, 1046.5, 0.26, 'sine', 0.14, 0.24);
+        this.playBuffer('shield', 0.75, 1.05);
+        this.tone(523.25, 659.25, 0.15, 'sine', 0.14, 0.04, 0.003);
+        this.tone(783.99, 1046.5, 0.24, 'sine', 0.15, 0.14, 0.003);
         break;
 
       case 'quizCorrect':
-        this.playFile('shield', 0.55, 1.12);
-        this.tone(587.33, 587.33, 0.16, 'sine', 0.18, 0.04);
-        this.tone(880, 880, 0.32, 'sine', 0.18, 0.12);
+        this.tone(587.33, 587.33, 0.12, 'sine', 0.17, 0, 0.003);
+        this.tone(880, 880, 0.26, 'sine', 0.18, 0.075, 0.003);
+        this.playBuffer('radarPing', 0.35, 1.35, 0.02);
         break;
 
       case 'quizWrong':
-        this.playFile('click', 0.6, 0.72);
-        this.tone(260, 195, 0.22, 'sawtooth', 0.1, 0);
-        this.tone(195, 165, 0.26, 'triangle', 0.14, 0.14);
+        this.playBuffer('click', 0.55, 0.7);
+        this.tone(260, 190, 0.16, 'sawtooth', 0.1, 0, 0.003);
+        this.tone(190, 155, 0.22, 'triangle', 0.14, 0.11, 0.003);
         break;
     }
   }

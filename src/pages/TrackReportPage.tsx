@@ -19,6 +19,7 @@ import { type User } from 'firebase/auth';
 import { PageId, ReviewTicket, ScamAlert, TicketVerdict } from '../data/mockData';
 import { defangDomain, evaluateRules, normalizeDomain } from '../lib/ruleEngine';
 import { AppShell } from '../components/AppShell';
+import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
 
 interface TrackReportPageProps {
@@ -59,6 +60,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-primary/10',
         Icon: ShieldCheck,
         stepLabel: 'Cleared — No Threat Found',
+        percent: 100,
+        accent: 'primary' as const,
       };
     case 'Resolved':
       return {
@@ -67,6 +70,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-primary/10',
         Icon: CheckCircle2,
         stepLabel: 'Resolved & Closed by Analyst',
+        percent: 100,
+        accent: 'primary' as const,
       };
     case 'Confirmed Scam':
       return {
@@ -75,6 +80,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-error-container/30',
         Icon: ShieldAlert,
         stepLabel: 'Confirmed Scam — Alert Published',
+        percent: 95,
+        accent: 'error' as const,
       };
     case 'Suspicious':
       return {
@@ -83,6 +90,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-secondary-container/20',
         Icon: AlertTriangle,
         stepLabel: 'Flagged Suspicious — Monitoring',
+        percent: 80,
+        accent: 'secondary' as const,
       };
     case 'Under Investigation':
       return {
@@ -91,6 +100,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-secondary-container/20',
         Icon: Clock,
         stepLabel: 'Under Active Investigation',
+        percent: 60,
+        accent: 'secondary' as const,
       };
     default:
       return {
@@ -99,6 +110,8 @@ function getVerdictStyle(verdict: TicketVerdict) {
         bg: 'bg-surface-container-low',
         Icon: Clock,
         stepLabel: 'Awaiting Analyst Verdict',
+        percent: 25,
+        accent: 'secondary' as const,
       };
   }
 }
@@ -127,6 +140,7 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshPercent, setRefreshPercent] = useState(0);
 
   useEffect(() => {
     if (initialTrackingId) {
@@ -219,7 +233,7 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
     try {
       await navigator.clipboard.writeText(code);
       setCopiedId(code);
-      soundEngine.play('click');
+      soundEngine.play('copy');
       window.setTimeout(() => setCopiedId(null), 1800);
     } catch {
       // clipboard unavailable
@@ -228,11 +242,20 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    setRefreshPercent(20);
     soundEngine.play('radarPing');
+    const t = window.setTimeout(() => {
+      setRefreshPercent(68);
+      soundEngine.play('scanTick');
+    }, 180);
     try {
       await onRefresh();
+      setRefreshPercent(100);
+      soundEngine.play('complete');
     } finally {
+      window.clearTimeout(t);
       setRefreshing(false);
+      window.setTimeout(() => setRefreshPercent(0), 1200);
     }
   };
 
@@ -384,7 +407,7 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
                     key={f.id}
                     type="button"
                     onClick={() => {
-                      soundEngine.play('click');
+                      soundEngine.play('tap');
                       setStatusFilter(f.id);
                     }}
                     className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
@@ -414,10 +437,23 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
           </div>
         </section>
 
+        {/* Live Refresh Progress Bar */}
+        {refreshPercent > 0 && (
+          <div className="bg-surface-container border border-outline-variant rounded-md p-3.5">
+            <ScanProgressBar
+              percent={refreshPercent}
+              label={refreshPercent < 100 ? 'Syncing latest report statuses...' : 'Report statuses up to date'}
+              compact
+            />
+          </div>
+        )}
+
         {/* Main Split View: Report List + Live Status Timeline */}
         {loading ? (
-          <div className="bg-surface-container border border-outline-variant rounded-md p-10 text-center text-sm text-on-surface-variant">
-            Syncing report statuses from Firestore...
+          <div className="bg-surface-container border border-outline-variant rounded-md p-10 flex flex-col items-center gap-3 text-sm text-on-surface-variant">
+            <div className="w-full max-w-sm">
+              <ScanProgressBar percent={65} label="Syncing report statuses from Firestore..." />
+            </div>
           </div>
         ) : tickets.length === 0 ? (
           <div className="bg-surface-container border border-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-3">
@@ -457,10 +493,10 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
                       key={t.id}
                       type="button"
                       onClick={() => {
-                        soundEngine.play('click');
+                        soundEngine.play('tap');
                         setSelectedId(t.id);
                       }}
-                      className={`text-left rounded-md p-4 border transition-colors flex flex-col gap-1.5 ${
+                      className={`text-left rounded-md p-4 border transition-colors flex flex-col gap-2 ${
                         active
                           ? 'bg-surface-container-high border-primary'
                           : 'bg-surface-container border-outline-variant hover:border-primary/60'
@@ -470,9 +506,16 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
                         <span className={active ? 'text-primary font-semibold' : 'text-on-surface-variant'}>
                           {code}
                         </span>
-                        <span className={`font-semibold ${st.text}`}>{t.verdict}</span>
+                        <span className={`font-semibold ${st.text}`}>{t.verdict} · {st.percent}%</span>
                       </div>
                       <p className="text-sm font-semibold text-on-surface">{t.title}</p>
+                      <ScanProgressBar
+                        percent={st.percent}
+                        label={st.stepLabel}
+                        accent={st.accent}
+                        compact
+                        showPercentBadge={false}
+                      />
                       <div className="flex items-center justify-between gap-2 font-mono text-xs text-on-surface-variant">
                         <span className="truncate">{t.domain}</span>
                         <span className="shrink-0">{t.timestamp}</span>
@@ -524,6 +567,15 @@ export const TrackReportPage: React.FC<TrackReportPageProps> = ({
                     <VerdictIcon className="w-4 h-4" />
                     <span>{selected.verdict}</span>
                   </div>
+                </div>
+
+                {/* Live Report Status Completion Percentage */}
+                <div className="p-4 rounded bg-surface-container-lowest border border-outline-variant flex flex-col gap-2">
+                  <ScanProgressBar
+                    percent={verdictStyle.percent}
+                    label={`Tracking Status: ${verdictStyle.stepLabel}`}
+                    accent={verdictStyle.accent}
+                  />
                 </div>
 
                 {/* 3-Step Visual Progress Tracker */}

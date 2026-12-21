@@ -26,6 +26,7 @@ import {
 } from '../lib/firebase';
 import { evaluateRules } from '../lib/ruleEngine';
 import { AppShell } from '../components/AppShell';
+import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
 
 interface AnalyzerPageProps {
@@ -82,6 +83,8 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [screenshotMime, setScreenshotMime] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [scanPercent, setScanPercent] = useState<number>(0);
+  const [scanStage, setScanStage] = useState<string>('Ready to scan');
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [aiUnavailable, setAiUnavailable] = useState(false);
@@ -194,12 +197,34 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
     setAiUnavailable(false);
     if (!url.trim() && !message.trim() && !screenshotDataUrl) {
       setErrorMsg('Enter a suspicious URL, paste a message, or attach a screenshot first.');
-      soundEngine.play('quizWrong');
+      soundEngine.play('error');
       return;
     }
 
     setScanning(true);
+    setScanPercent(12);
+    setScanStage('Validating input & normalizing links...');
     soundEngine.startScanLoop();
+
+    // Live staged percentage ticks while waiting for backend analysis
+    const t1 = window.setTimeout(() => {
+      setScanPercent(34);
+      setScanStage('Running deterministic rule engine...');
+      soundEngine.play('scanTick');
+    }, 280);
+    const t2 = window.setTimeout(() => {
+      setScanPercent(58);
+      setScanStage(screenshotDataUrl ? 'Uploading screenshot & extracting cues...' : 'Sending payload to secure Gemini backend...');
+      soundEngine.play('scanTick');
+    }, 680);
+    const t3 = window.setTimeout(() => {
+      setScanPercent(80);
+      setScanStage('Analyzing wording, domains & pressure tactics...');
+    }, 1400);
+    const t4 = window.setTimeout(() => {
+      setScanPercent(91);
+      setScanStage('Finalizing fused risk score...');
+    }, 2600);
 
     try {
       const response = await fetch('/api/analyze', {
@@ -221,8 +246,11 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
       }
 
       const nextResult = data as AnalysisResult;
+      setScanPercent(100);
+      setScanStage('Scan complete');
       setResult(nextResult);
       soundEngine.stopScanLoop();
+      soundEngine.play('complete');
       if (nextResult.level === 'safe') {
         soundEngine.play('safe');
       } else if (nextResult.level === 'suspicious') {
@@ -238,10 +266,16 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
       }
     } catch (err) {
       soundEngine.stopScanLoop();
+      setScanPercent(100);
+      setScanStage('Local rule check complete (AI unavailable)');
       const msg = err instanceof Error ? err.message : 'Unable to reach analysis service.';
       setErrorMsg(msg);
-      soundEngine.play('suspicious');
+      soundEngine.play('error');
     } finally {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.clearTimeout(t4);
       setScanning(false);
     }
   };
@@ -386,13 +420,12 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                 )}
               </label>
 
-              {screenshotName && uploadProgress > 0 && uploadProgress < 100 && (
-                <div className="w-full h-1.5 rounded-full bg-surface-container-lowest overflow-hidden">
-                  <div
-                    className="h-full bg-primary transition-all"
-                    style={{ width: `${uploadProgress}%` }}
-                  />
-                </div>
+              {screenshotName && uploadProgress > 0 && (
+                <ScanProgressBar
+                  percent={uploadProgress}
+                  label={uploadProgress < 100 ? `Reading ${screenshotName}...` : `Screenshot ready (${screenshotName})`}
+                  compact
+                />
               )}
 
               {errorMsg && (
@@ -417,6 +450,14 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                 </div>
               )}
 
+              {(scanning || scanPercent > 0) && (
+                <ScanProgressBar
+                  percent={scanPercent}
+                  label={scanStage}
+                  accent={errorMsg ? 'secondary' : 'primary'}
+                />
+              )}
+
               <button
                 type="button"
                 onClick={handleRunScan}
@@ -424,7 +465,7 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                 className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-11 rounded bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container hover:text-on-primary-container transition-colors disabled:opacity-60"
               >
                 <Radar className={`w-4 h-4 ${scanning ? 'animate-radar-fast' : ''}`} />
-                <span>{scanning ? 'Scanning with Gemini AI...' : 'Run Deep AI Threat Scan'}</span>
+                <span>{scanning ? `Scanning... ${scanPercent}%` : 'Run Deep AI Threat Scan'}</span>
               </button>
             </div>
           </section>
@@ -433,15 +474,18 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
           <section className="lg:col-span-6 flex flex-col gap-4">
             <div className="relative overflow-hidden bg-surface-container border border-outline-variant rounded-md p-6 flex flex-col gap-6">
               {scanning && (
-                <div className="absolute inset-0 z-10 bg-surface-container-lowest/92 flex flex-col items-center justify-center gap-3 p-6">
+                <div className="absolute inset-0 z-10 bg-surface-container-lowest/92 flex flex-col items-center justify-center gap-4 p-6">
                   <div className="animate-scan-beam pointer-events-none absolute inset-x-0 top-0 h-1 bg-primary" />
                   <Radar className="w-10 h-10 text-primary animate-radar-fast" />
-                  <p className="font-headline text-xl font-bold text-on-surface">
-                    Inspecting Domain &amp; Language...
+                  <p className="font-headline text-2xl font-bold text-primary tabular-nums">
+                    {scanPercent}%
                   </p>
-                  <p className="font-mono text-xs text-primary text-center">
-                    Checking typosquatting · Payment urgency · Screenshot cues
+                  <p className="font-headline text-lg font-bold text-on-surface text-center">
+                    {scanStage}
                   </p>
+                  <div className="w-full max-w-xs">
+                    <ScanProgressBar percent={scanPercent} label="Live Scan Progress" />
+                  </div>
                 </div>
               )}
 

@@ -28,6 +28,7 @@ import {
 import { computeDuplicateCluster, groupReportsByLink } from '../lib/ruleEngine';
 import { runFirestoreSelftest } from '../lib/firebase';
 import { AppShell } from '../components/AppShell';
+import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
 
 export type TestStatus = 'PASS' | 'FAIL' | 'SKIPPED';
@@ -564,7 +565,7 @@ export const SelfTestPage: React.FC<SelfTestPageProps> = ({
     setLastRunAt(new Date().toLocaleTimeString());
     setRunning(false);
     const failed = rows.filter((r) => r.status === 'FAIL').length;
-    soundEngine.play(failed === 0 ? 'safe' : 'suspicious');
+    soundEngine.play(failed === 0 ? 'complete' : 'suspicious');
   }, [user, authReady, isAdmin]);
 
   useEffect(() => {
@@ -576,8 +577,14 @@ export const SelfTestPage: React.FC<SelfTestPageProps> = ({
     const fail = results.filter((r) => r.status === 'FAIL').length;
     const skipped = results.filter((r) => r.status === 'SKIPPED').length;
     const total = results.length;
-    return { pass, fail, skipped, total };
-  }, [results]);
+    const expectedTotal = user && navigator.onLine ? 21 : 20;
+    const progressPct = running
+      ? Math.min(98, Math.round((total / expectedTotal) * 100))
+      : total > 0
+        ? 100
+        : 0;
+    return { pass, fail, skipped, total, progressPct };
+  }, [results, running, user]);
 
   const handleCopyReport = async () => {
     const lines = [
@@ -591,7 +598,7 @@ export const SelfTestPage: React.FC<SelfTestPageProps> = ({
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopied(true);
-      soundEngine.play('click');
+      soundEngine.play('copy');
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       // clipboard unavailable
@@ -664,6 +671,17 @@ export const SelfTestPage: React.FC<SelfTestPageProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Live Self-Test Progress Percentage */}
+          <ScanProgressBar
+            percent={summary.progressPct}
+            label={
+              running
+                ? `Running self-test checks (${summary.total} completed)...`
+                : `Self-test complete · ${summary.pass}/${summary.total} passed`
+            }
+            accent={summary.fail > 0 ? 'secondary' : 'primary'}
+          />
 
           {/* Score Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

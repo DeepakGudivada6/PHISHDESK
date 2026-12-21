@@ -79,7 +79,7 @@ export const SoundControl: React.FC<SoundControlProps> = ({
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-outline-variant">
             <div>
               <h3 className="font-title text-sm font-semibold text-on-surface">Audio Feedback</h3>
-              <p className="text-xs text-on-surface-variant">Web Audio synthesizer</p>
+              <p className="text-xs text-on-surface-variant">Zero-delay trimmed Web Audio</p>
             </div>
             <button
               type="button"
@@ -137,6 +137,11 @@ export const SoundControl: React.FC<SoundControlProps> = ({
                       {item.custom && (
                         <span className="ml-1.5 font-mono text-[10px] font-medium text-primary">
                           MP3
+                        </span>
+                      )}
+                      {item.isNew && (
+                        <span className="ml-1 font-mono text-[10px] font-medium text-secondary">
+                          NEW
                         </span>
                       )}
                     </p>

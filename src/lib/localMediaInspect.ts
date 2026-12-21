@@ -14,10 +14,15 @@ export function decodeQrFromCanvas(canvas: HTMLCanvasElement): string | null {
   return code ? code.data : null;
 }
 
-export async function decodeQrFromFile(file: File): Promise<string | null> {
+export async function decodeQrFromFile(
+  file: File,
+  onProgress?: (pct: number, stage: string) => void,
+): Promise<string | null> {
+  onProgress?.(10, 'Loading image for QR scan...');
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
+    onProgress?.(30, 'Drawing QR canvas frame...');
     const canvas = document.createElement('canvas');
     const maxDim = 1024;
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -26,7 +31,10 @@ export async function decodeQrFromFile(file: File): Promise<string | null> {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return decodeQrFromCanvas(canvas);
+    onProgress?.(60, 'Scanning QR matrix locally...');
+    const decoded = decodeQrFromCanvas(canvas);
+    onProgress?.(100, decoded ? 'QR code decoded' : 'No QR matrix found');
+    return decoded;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -67,13 +75,33 @@ export function generateOcrTestCanvas(text: string): HTMLCanvasElement {
 
 /**
  * Runs Tesseract.js OCR locally in the browser on a File, Blob, Data URL, or HTMLCanvasElement.
+ * Streams live completion percentages (0–100%) via onProgress.
  */
 export async function runLocalOcr(
   source: File | Blob | string | HTMLCanvasElement,
+  onProgress?: (pct: number, stage: string) => void,
 ): Promise<string> {
-  const worker = await createWorker('eng');
+  onProgress?.(5, 'Starting local OCR engine...');
+  const worker = await createWorker('eng', 1, {
+    logger: (m) => {
+      if (!onProgress) return;
+      const p = typeof m.progress === 'number' ? Math.round(m.progress * 100) : 0;
+      if (m.status === 'loading tesseract core') {
+        onProgress(Math.max(8, Math.round(p * 0.25)), 'Loading OCR core...');
+      } else if (m.status === 'initializing tesseract') {
+        onProgress(28, 'Initializing OCR engine...');
+      } else if (m.status === 'loading language traineddata') {
+        onProgress(30 + Math.round(p * 0.25), 'Loading English language data...');
+      } else if (m.status === 'initializing api') {
+        onProgress(58, 'Preparing OCR scanner...');
+      } else if (m.status === 'recognizing text') {
+        onProgress(60 + Math.round(p * 0.39), `Recognizing text (${p}%)...`);
+      }
+    },
+  });
   try {
     const result = await worker.recognize(source);
+    onProgress?.(100, 'OCR text extraction complete');
     return (result.data.text || '').trim();
   } finally {
     await worker.terminate();
