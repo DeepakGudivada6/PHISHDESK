@@ -22,6 +22,7 @@ import {
   evaluateRules,
   normalizeDomain,
 } from '../lib/ruleEngine';
+import { validateUploadedImage } from '../lib/imageValidator';
 import { AppShell } from '../components/AppShell';
 import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
@@ -114,9 +115,24 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
     };
   }, [reportUrl, tickets, alerts]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value so re-picking the same file always triggers onChange
+    e.target.value = '';
     if (!file) return;
+    setErrorMsg(null);
+
+    const validation = await validateUploadedImage(file);
+    if (!validation.ok) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setFileName(null);
+      setFileSize(null);
+      setPreviewUrl(null);
+      setErrorMsg(validation.error);
+      soundEngine.play('error');
+      return;
+    }
+
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     soundEngine.play('click');
     setFileName(file.name);
@@ -440,7 +456,12 @@ export const ReportingPage: React.FC<ReportingPageProps> = ({
                       </p>
                     </div>
                   </div>
-                  <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                  <input
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
                   <span className="px-3 py-1.5 rounded bg-surface-container-high border border-outline-variant text-xs font-semibold text-on-surface shrink-0">
                     {fileName ? 'Replace' : 'Select File'}
                   </span>

@@ -21,6 +21,7 @@ import { PageId, ReviewTicket, ScamAlert } from '../data/mockData';
 import { inspectLinkLocally, type LinkXrayResult } from '../lib/linkXray';
 import { analyzeWithScamEngine } from '../lib/scamEngine';
 import { decodeQrFromFile, runLocalOcr } from '../lib/localMediaInspect';
+import { looksLikeMessageText, validateUploadedImage } from '../lib/imageValidator';
 import { ScamPracticePanel } from '../components/ScamPracticePanel';
 import { AppShell } from '../components/AppShell';
 import { ScanProgressBar } from '../components/ScanProgressBar';
@@ -160,17 +161,27 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
 
   const handleMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value so re-picking the same file always triggers onChange
+    e.target.value = '';
     if (!file) return;
+
     setMediaError(null);
     setQrDecoded(null);
     setOcrText(null);
-    if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type)) {
-      setMediaError('Please select a PNG, JPG, JPEG, or WebP image.');
+    setMediaPercent(5);
+    setMediaStage('Verifying image file format & header...');
+
+    const validation = await validateUploadedImage(file);
+    if (!validation.ok) {
+      setMediaPercent(0);
+      setMediaStage('File rejected');
+      setMediaError(validation.error);
       soundEngine.play('error');
       return;
     }
+
     setMediaBusy(true);
-    setMediaPercent(5);
+    setMediaPercent(12);
     setMediaStage('Preparing local OCR & QR engines...');
     soundEngine.play('radarPing');
     try {
@@ -178,7 +189,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
       let ocrPct = 0;
       let lastTick = 0;
       const updateCombined = (stage: string) => {
-        const avg = Math.round(qrPct * 0.2 + ocrPct * 0.8);
+        const avg = Math.min(99, Math.max(12, Math.round(qrPct * 0.2 + ocrPct * 0.8)));
         setMediaPercent(avg);
         setMediaStage(stage);
         if (avg >= lastTick + 25 && avg < 100) {
@@ -197,24 +208,31 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
           updateCombined(stage);
         }),
       ]);
-      if (qrRes.status === 'fulfilled' && qrRes.value) {
-        setQrDecoded(qrRes.value);
+      const qrValue = qrRes.status === 'fulfilled' && qrRes.value ? qrRes.value.trim() : '';
+      const ocrValue = textRes.status === 'fulfilled' && textRes.value ? textRes.value.trim() : '';
+      const hasMessageText = looksLikeMessageText(ocrValue);
+
+      if (!qrValue && !hasMessageText) {
+        setQrDecoded(null);
+        setOcrText(null);
+        setMediaPercent(100);
+        setMediaStage('Image rejected — not a message screenshot or QR');
+        setMediaError(
+          'No readable message text or QR code found. Upload a clear screenshot of a suspicious message, email, payment prompt, or QR code (not a random photo).',
+        );
+        soundEngine.play('error');
+        return;
       }
-      if (textRes.status === 'fulfilled' && textRes.value) {
-        setOcrText(textRes.value);
+
+      if (qrValue) {
+        setQrDecoded(qrValue);
+      }
+      if (hasMessageText) {
+        setOcrText(ocrValue);
       }
       setMediaPercent(100);
-      if (
-        (qrRes.status !== 'fulfilled' || !qrRes.value) &&
-        (textRes.status !== 'fulfilled' || !textRes.value)
-      ) {
-        setMediaStage('Scan complete — no text or QR found');
-        setMediaError('No readable text or QR code found in that image.');
-        soundEngine.play('suspicious');
-      } else {
-        setMediaStage('Local OCR & QR scan complete');
-        soundEngine.play('complete');
-      }
+      setMediaStage('Local OCR & QR scan complete');
+      soundEngine.play('complete');
     } catch (err) {
       setMediaPercent(100);
       setMediaStage('Image scan failed');
@@ -626,7 +644,7 @@ export const SandboxPage: React.FC<SandboxPageProps> = ({
                 <span>{mediaBusy ? 'Reading locally...' : 'Choose Image / QR'}</span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/jpg,image/webp"
+                  accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                   onChange={handleMediaFile}
                   disabled={mediaBusy}
                   className="hidden"

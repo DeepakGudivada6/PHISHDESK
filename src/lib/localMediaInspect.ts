@@ -80,6 +80,7 @@ export function generateOcrTestCanvas(text: string): HTMLCanvasElement {
 export async function runLocalOcr(
   source: File | Blob | string | HTMLCanvasElement,
   onProgress?: (pct: number, stage: string) => void,
+  timeoutMs = 25_000,
 ): Promise<string> {
   onProgress?.(5, 'Starting local OCR engine...');
   const worker = await createWorker('eng', 1, {
@@ -99,12 +100,23 @@ export async function runLocalOcr(
       }
     },
   });
+
+  let timer: number | undefined;
   try {
-    const result = await worker.recognize(source);
+    const result = await Promise.race([
+      worker.recognize(source),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error('Local OCR timed out. Try a clearer, smaller screenshot.')),
+          timeoutMs,
+        );
+      }),
+    ]);
     onProgress?.(100, 'OCR text extraction complete');
     return (result.data.text || '').trim();
   } finally {
-    await worker.terminate();
+    if (timer !== undefined) window.clearTimeout(timer);
+    await worker.terminate().catch(() => {});
   }
 }
 

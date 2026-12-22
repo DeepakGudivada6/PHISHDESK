@@ -52,7 +52,7 @@ function sanitizeErrorMessage(err: unknown): string {
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const GEMINI_TIMEOUT_MS = 25_000;
+const GEMINI_TIMEOUT_MS = 15_000;
 
 const ANALYSIS_SCHEMA = {
   type: 'object',
@@ -125,6 +125,14 @@ const ANALYSIS_SCHEMA = {
       type: 'string',
       description: 'If a screenshot was uploaded, transcribe visible message content and links.',
     },
+    isRelevantScreenshot: {
+      type: 'boolean',
+      description: 'True if no image was uploaded OR if the uploaded image clearly shows a message, email, SMS, WhatsApp/chat, webpage/login portal, payment prompt, document, or QR code. False for selfies, people, pets, landscapes, food, blank/solid images, or unrelated photos.',
+    },
+    rejectionReason: {
+      type: 'string',
+      description: 'If isRelevantScreenshot is false, explain briefly why the image cannot be scanned for phishing/scams.',
+    },
   },
   required: [
     'riskScore',
@@ -138,6 +146,7 @@ const ANALYSIS_SCHEMA = {
     'domainObservations',
     'recommendations',
     'limitations',
+    'isRelevantScreenshot',
   ],
 };
 
@@ -388,24 +397,29 @@ async function runWithTimeoutAndRetry<T>(fn: () => Promise<T>, timeoutMs = GEMIN
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
+      let timer: NodeJS.Timeout | undefined;
       const result = await Promise.race([
         fn(),
         new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('Gemini request timed out. Please try again.')), timeoutMs);
+          timer = setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), timeoutMs);
         }),
-      ]);
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
       return result;
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
       const nonRetryable =
+        msg.includes('gemini_timeout') ||
+        msg.includes('timed out') ||
         msg.includes('400') ||
         msg.includes('401') ||
         msg.includes('403') ||
         msg.includes('429') ||
         msg.includes('api key');
       if (nonRetryable || attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, 400));
     }
   }
   throw lastErr;
@@ -593,8 +607,36 @@ app.post('/api/analyze', async (req, res) => {
       }
       const rawB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
       const estimatedBytes = Math.floor((rawB64.length * 3) / 4);
+      if (estimatedBytes === 0) {
+        res.status(400).json({ error: 'Uploaded screenshot file is empty.' });
+        return;
+      }
       if (estimatedBytes > MAX_IMAGE_BYTES) {
         res.status(400).json({ error: 'Screenshot exceeds the 10MB upload limit.' });
+        return;
+      }
+      // Verify real binary header (magic bytes) so renamed non-images cannot trigger scans
+      const headerBuf = Buffer.from(rawB64.slice(0, 32), 'base64');
+      const isPng =
+        headerBuf.length >= 8 &&
+        headerBuf[0] === 0x89 &&
+        headerBuf[1] === 0x50 &&
+        headerBuf[2] === 0x4e &&
+        headerBuf[3] === 0x47;
+      const isJpeg =
+        headerBuf.length >= 3 &&
+        headerBuf[0] === 0xff &&
+        headerBuf[1] === 0xd8 &&
+        headerBuf[2] === 0xff;
+      const isWebp =
+        headerBuf.length >= 12 &&
+        headerBuf.toString('ascii', 0, 4) === 'RIFF' &&
+        headerBuf.toString('ascii', 8, 12) === 'WEBP';
+      if (!isPng && !isJpeg && !isWebp) {
+        res.status(400).json({
+          error: 'Uploaded file is not a valid PNG, JPG, or WebP image (corrupted or renamed file). Scan rejected.',
+          code: 'INVALID_IMAGE',
+        });
         return;
       }
     }
@@ -617,7 +659,7 @@ app.post('/api/analyze', async (req, res) => {
       url ? `Submitted URL / Sender: ${url}` : '',
       message ? `Submitted Message Text: ${message}` : '',
       imageBase64
-        ? 'Inspect the attached screenshot image for visible text, hidden URLs, fake branding, QR codes, payment instructions, and impersonation cues.'
+        ? 'FIRST check if the attached image is actually a screenshot/photo of a message, email, SMS, chat, webpage, payment screen, document, or QR code. If it is unrelated (e.g., selfie, person, pet, scenery, food, blank image, random photo), set isRelevantScreenshot to false and explain in rejectionReason without fabricating warning signs. Otherwise inspect it for visible text, hidden URLs, fake branding, QR codes, payment instructions, and impersonation cues.'
         : '',
     ].filter(Boolean);
 
@@ -644,7 +686,7 @@ app.post('/api/analyze', async (req, res) => {
         model: 'gemini-helium',
         input: inputPayload,
         system_instruction:
-          'You are PhishDesk, an objective university cybersecurity analyst. Evaluate only the actual submitted content (never fabricate evidence). Return calibrated structured JSON matching the schema: SAFE for ordinary or official .edu messages without red flags, SUSPICIOUS for ambiguous or mildly risky messages, SCAM for strong multi-indicator fraud. Always include a clear limitations note stating that automated predictions are not legal verdicts and low risk does not guarantee safety.',
+          'You are PhishDesk, an objective university cybersecurity analyst. Evaluate only the actual submitted content (never fabricate evidence). If an uploaded image is NOT a message, email, SMS, chat, webpage, login/payment screen, notice, or QR code, set isRelevantScreenshot to false. Return calibrated structured JSON matching the schema: SAFE for ordinary or official .edu messages without red flags, SUSPICIOUS for ambiguous or mildly risky messages, SCAM for strong multi-indicator fraud. Always include a clear limitations note stating that automated predictions are not legal verdicts and low risk does not guarantee safety.',
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -664,6 +706,18 @@ app.post('/api/analyze', async (req, res) => {
     }
 
     const parsed = JSON.parse(raw);
+
+    // Reject unrelated/non-screenshot images cleanly instead of running a bogus threat verdict
+    if (imageBase64 && parsed.isRelevantScreenshot === false) {
+      res.status(422).json({
+        error:
+          String(parsed.rejectionReason || '').trim() ||
+          'This image does not appear to be a message, email, website, payment prompt, or QR screenshot. Please remove it or upload a valid screenshot for scanning.',
+        code: 'INVALID_SCREENSHOT',
+      });
+      return;
+    }
+
     const aiScore = Math.max(0, Math.min(100, Number(parsed.riskScore ?? 0)));
     const combinedScore = Math.max(
       0,
@@ -734,6 +788,14 @@ app.post('/api/analyze', async (req, res) => {
       actions: Array.isArray(parsed.recommendations) ? parsed.recommendations : [],
     });
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (rawMsg === 'GEMINI_TIMEOUT') {
+      res.status(504).json({
+        error: 'Gemini AI analysis timed out. Showing local rule-based evaluation instead.',
+        code: 'AI_TIMEOUT',
+      });
+      return;
+    }
     const message = sanitizeErrorMessage(err);
     console.error('[PhishDesk /api/analyze error]', message);
     res.status(500).json({ error: message });

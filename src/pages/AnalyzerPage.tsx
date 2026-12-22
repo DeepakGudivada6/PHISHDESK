@@ -24,10 +24,43 @@ import {
   saveScanRecord,
   type ScanHistoryItem,
 } from '../lib/firebase';
-import { evaluateRules } from '../lib/ruleEngine';
+import { evaluateRules, type RuleAssessment } from '../lib/ruleEngine';
+import { validateUploadedImage } from '../lib/imageValidator';
 import { AppShell } from '../components/AppShell';
 import { ScanProgressBar } from '../components/ScanProgressBar';
 import { soundEngine } from '../lib/sounds';
+
+function buildLocalRuleResult(assessment: RuleAssessment, hasScreenshot: boolean): AnalysisResult {
+  return {
+    score: assessment.score,
+    riskScore: assessment.score,
+    ruleScore: assessment.score,
+    level: assessment.level,
+    classification: assessment.classification,
+    riskLevel: assessment.riskLevel,
+    confidence: hasScreenshot ? 'LOW' : 'MEDIUM',
+    verdictLabel: assessment.verdictLabel,
+    title:
+      assessment.level === 'high_risk'
+        ? 'High-Risk Rule Match'
+        : assessment.level === 'suspicious'
+          ? 'Suspicious Patterns Found'
+          : 'No Major Rule Flags',
+    summary: hasScreenshot
+      ? 'Evaluated text/URL locally using deterministic campus security rules. Screenshot vision inspection requires GEMINI_API_KEY.'
+      : 'Evaluated locally using deterministic campus security rules. Add GEMINI_API_KEY for full AI language analysis.',
+    flags: assessment.matches.map((m) => ({
+      icon: m.icon,
+      title: m.title,
+      description: m.explanation,
+    })),
+    actions: assessment.recommendations,
+    recommendations: assessment.recommendations,
+    mode: 'rules_only',
+    limitations:
+      'Local rule-based assessment only. Automated scores are advisory and not legally verified facts; low-risk results do not guarantee safety.',
+  };
+}
 
 interface AnalyzerPageProps {
   onNavigate: (page: PageId, prefillUrl?: string) => void;
@@ -83,10 +116,12 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [screenshotMime, setScreenshotMime] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [validatingFile, setValidatingFile] = useState(false);
   const [scanPercent, setScanPercent] = useState<number>(0);
   const [scanStage, setScanStage] = useState<string>('Ready to scan');
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<'none' | 'rejected' | 'ai_missing' | 'transient'>('none');
   const [aiUnavailable, setAiUnavailable] = useState(false);
   const [result, setResult] = useState<AnalysisResult>(ANALYZER_SAMPLES.tuition.result);
   const [displayScore, setDisplayScore] = useState(ANALYZER_SAMPLES.tuition.result.score);
@@ -154,82 +189,105 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value so selecting the same or replacement file always triggers onChange
+    e.target.value = '';
     if (!file) return;
+
     setErrorMsg(null);
-    const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!allowed.includes(file.type.toLowerCase())) {
-      setErrorMsg('Unsupported file type. Upload a PNG, JPG, JPEG, or WebP screenshot.');
-      soundEngine.play('quizWrong');
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('Screenshot exceeds the 10MB limit. Choose a smaller image.');
-      soundEngine.play('quizWrong');
-      return;
-    }
-    soundEngine.play('click');
-    setScreenshotName(file.name);
-    setScreenshotMime(file.type || 'image/png');
-    setUploadProgress(15);
-    const reader = new FileReader();
-    reader.onprogress = (evt) => {
-      if (evt.lengthComputable) {
-        setUploadProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+    setErrorKind('none');
+    setAiUnavailable(false);
+    setValidatingFile(true);
+    setUploadProgress(10);
+
+    try {
+      const validation = await validateUploadedImage(file, (pct) => setUploadProgress(pct));
+      if (!validation.ok) {
+        setScreenshotName(null);
+        setScreenshotDataUrl(null);
+        setScreenshotMime(null);
+        setUploadProgress(0);
+        setScanPercent(0);
+        setScanStage('Invalid file rejected');
+        setErrorKind('rejected');
+        setErrorMsg(validation.error);
+        soundEngine.play('error');
+        return;
       }
-    };
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setScreenshotDataUrl(reader.result);
-        setUploadProgress(100);
-      }
-    };
-    reader.onerror = () => {
-      setErrorMsg('Could not read the selected screenshot file.');
-      setUploadProgress(0);
-    };
-    reader.readAsDataURL(file);
+
+      soundEngine.play('click');
+      setScreenshotName(file.name);
+      setScreenshotMime(validation.mime);
+      setScreenshotDataUrl(validation.dataUrl);
+      setUploadProgress(100);
+    } finally {
+      setValidatingFile(false);
+    }
   };
 
   const handleRunScan = async () => {
     setErrorMsg(null);
+    setErrorKind('none');
     setAiUnavailable(false);
     if (!url.trim() && !message.trim() && !screenshotDataUrl) {
-      setErrorMsg('Enter a suspicious URL, paste a message, or attach a screenshot first.');
+      setErrorKind('rejected');
+      setErrorMsg('Enter a suspicious URL, paste a message, or attach a valid screenshot first.');
       soundEngine.play('error');
       return;
     }
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 22_000);
+    const startedAt = Date.now();
+    let keepTicking = true;
 
     setScanning(true);
     setScanPercent(12);
     setScanStage('Validating input & normalizing links...');
     soundEngine.startScanLoop();
 
-    // Live staged percentage ticks while waiting for backend analysis
     const t1 = window.setTimeout(() => {
+      if (!keepTicking) return;
       setScanPercent(34);
       setScanStage('Running deterministic rule engine...');
       soundEngine.play('scanTick');
-    }, 280);
+    }, 260);
     const t2 = window.setTimeout(() => {
+      if (!keepTicking) return;
       setScanPercent(58);
-      setScanStage(screenshotDataUrl ? 'Uploading screenshot & extracting cues...' : 'Sending payload to secure Gemini backend...');
+      setScanStage(
+        screenshotDataUrl
+          ? 'Verifying screenshot & extracting cues...'
+          : 'Sending payload to secure Gemini backend...',
+      );
       soundEngine.play('scanTick');
-    }, 680);
+    }, 640);
     const t3 = window.setTimeout(() => {
+      if (!keepTicking) return;
       setScanPercent(80);
       setScanStage('Analyzing wording, domains & pressure tactics...');
-    }, 1400);
-    const t4 = window.setTimeout(() => {
-      setScanPercent(91);
-      setScanStage('Finalizing fused risk score...');
-    }, 2600);
+    }, 1300);
+
+    // Smoothly advance past 90% so progress never stalls visually at 91%
+    const tickInterval = window.setInterval(() => {
+      if (!keepTicking) return;
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      setScanPercent((prev) => {
+        if (prev < 88) return prev;
+        if (prev >= 99) return 99;
+        return Math.min(99, prev + (prev < 94 ? 2 : 1));
+      });
+      if (elapsedSec >= 2) {
+        setScanStage(`Finalizing analysis... (${elapsedSec}s)`);
+      }
+    }, 750);
 
     try {
       const response = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           url: url.trim(),
           message: message.trim(),
@@ -237,12 +295,52 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
           imageMimeType: screenshotMime || undefined,
         }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+      keepTicking = false;
+
       if (!response.ok) {
-        if (data?.code === 'AI_KEY_MISSING') {
-          setAiUnavailable(true);
+        const code = typeof data?.code === 'string' ? data.code : '';
+        const errText =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Threat analysis failed. Please try again.';
+
+        // Invalid file or non-message image: reject cleanly without scanning/scoring it
+        if (response.status === 422 || response.status === 400 || code === 'INVALID_SCREENSHOT' || code === 'INVALID_IMAGE') {
+          if (screenshotDataUrl) {
+            setScreenshotName(null);
+            setScreenshotDataUrl(null);
+            setScreenshotMime(null);
+            setUploadProgress(0);
+          }
+          soundEngine.stopScanLoop();
+          setScanPercent(0);
+          setScanStage('Invalid file or non-message image rejected');
+          setErrorKind('rejected');
+          setErrorMsg(errText);
+          soundEngine.play('error');
+          return;
         }
-        throw new Error(data?.error || 'Threat analysis failed. Please try again.');
+
+        // Gemini key missing: complete honestly using the live local rule engine result
+        if (response.status === 503 || code === 'AI_KEY_MISSING') {
+          const localAssessment = evaluateRules(url, message);
+          const localResult = buildLocalRuleResult(localAssessment, Boolean(screenshotDataUrl));
+          setResult(localResult);
+          setAiUnavailable(true);
+          setErrorKind('ai_missing');
+          setErrorMsg(errText);
+          setScanPercent(100);
+          setScanStage('Scan complete · local rule engine');
+          soundEngine.stopScanLoop();
+          soundEngine.play('complete');
+          if (localResult.level === 'safe') soundEngine.play('safe');
+          else if (localResult.level === 'suspicious') soundEngine.play('suspicious');
+          else soundEngine.play('alert');
+          return;
+        }
+
+        throw new Error(errText);
       }
 
       const nextResult = data as AnalysisResult;
@@ -265,17 +363,34 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
           .catch(() => {});
       }
     } catch (err) {
+      keepTicking = false;
       soundEngine.stopScanLoop();
+      const timedOut = err instanceof DOMException && err.name === 'AbortError';
+      const localAssessment = evaluateRules(url, message);
+      const localResult = buildLocalRuleResult(localAssessment, Boolean(screenshotDataUrl));
+      setResult(localResult);
       setScanPercent(100);
-      setScanStage('Local rule check complete (AI unavailable)');
-      const msg = err instanceof Error ? err.message : 'Unable to reach analysis service.';
-      setErrorMsg(msg);
+      setScanStage(
+        timedOut
+          ? 'Scan timed out · local rule result shown'
+          : 'Scan complete · local rule fallback',
+      );
+      setErrorKind('transient');
+      setErrorMsg(
+        timedOut
+          ? 'Backend analysis timed out after 22s. Showing local rule-based evaluation instead.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to reach analysis service. Showing local rule-based evaluation.',
+      );
       soundEngine.play('error');
     } finally {
+      keepTicking = false;
+      window.clearTimeout(timeoutId);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
-      window.clearTimeout(t4);
+      window.clearInterval(tickInterval);
       setScanning(false);
     }
   };
@@ -393,11 +508,17 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                       {screenshotName ? `Attached: ${screenshotName}` : 'Upload Screenshot for OCR Scan'}
                     </p>
                     <p className="font-mono text-xs text-on-surface-variant">
-                      PNG, JPG up to 10MB · Extracts hidden QR &amp; links
+                      PNG, JPG, WebP up to 10MB · Message screenshots &amp; QR only
                     </p>
                   </div>
                 </div>
-                <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                  onChange={handleFileChange}
+                  disabled={validatingFile || scanning}
+                  className="hidden"
+                />
                 {screenshotName ? (
                   <button
                     type="button"
@@ -407,6 +528,7 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                       setScreenshotName(null);
                       setScreenshotDataUrl(null);
                       setScreenshotMime(null);
+                      setUploadProgress(0);
                     }}
                     aria-label="Remove screenshot"
                     className="p-1.5 rounded bg-surface-container-high border border-outline-variant text-on-surface-variant hover:text-error shrink-0"
@@ -415,7 +537,7 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                   </button>
                 ) : (
                   <span className="px-3 py-1.5 rounded bg-surface-container-high border border-outline-variant text-xs font-semibold text-on-surface shrink-0">
-                    Browse
+                    {validatingFile ? 'Checking...' : 'Browse'}
                   </span>
                 )}
               </label>
@@ -423,7 +545,7 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
               {screenshotName && uploadProgress > 0 && (
                 <ScanProgressBar
                   percent={uploadProgress}
-                  label={uploadProgress < 100 ? `Reading ${screenshotName}...` : `Screenshot ready (${screenshotName})`}
+                  label={uploadProgress < 100 ? `Verifying ${screenshotName}...` : `Screenshot verified (${screenshotName})`}
                   compact
                 />
               )}
@@ -436,9 +558,9 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                   <span>{errorMsg}</span>
                   {aiUnavailable ? (
                     <span className="text-xs text-on-surface-variant">
-                      Rule-based detection below is still active and evaluated your input locally. Add <span className="font-mono text-primary">GEMINI_API_KEY</span> in Settings &gt; Secrets to enable Gemini AI deep analysis &amp; OCR.
+                      Rule-based detection below is still active and evaluated your input locally. Add <span className="font-mono text-primary">GEMINI_API_KEY</span> in Settings &gt; Secrets to enable Gemini AI deep analysis &amp; screenshot relevance checks.
                     </span>
-                  ) : (
+                  ) : errorKind === 'transient' ? (
                     <button
                       type="button"
                       onClick={handleRunScan}
@@ -446,7 +568,7 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                     >
                       Retry Scan
                     </button>
-                  )}
+                  ) : null}
                 </div>
               )}
 
@@ -454,18 +576,24 @@ export const AnalyzerPage: React.FC<AnalyzerPageProps> = ({
                 <ScanProgressBar
                   percent={scanPercent}
                   label={scanStage}
-                  accent={errorMsg ? 'secondary' : 'primary'}
+                  accent={errorKind === 'rejected' ? 'error' : errorMsg ? 'secondary' : 'primary'}
                 />
               )}
 
               <button
                 type="button"
                 onClick={handleRunScan}
-                disabled={scanning}
+                disabled={scanning || validatingFile}
                 className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-11 rounded bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container hover:text-on-primary-container transition-colors disabled:opacity-60"
               >
                 <Radar className={`w-4 h-4 ${scanning ? 'animate-radar-fast' : ''}`} />
-                <span>{scanning ? `Scanning... ${scanPercent}%` : 'Run Deep AI Threat Scan'}</span>
+                <span>
+                  {validatingFile
+                    ? 'Verifying image...'
+                    : scanning
+                      ? `Scanning... ${scanPercent}%`
+                      : 'Run Deep AI Threat Scan'}
+                </span>
               </button>
             </div>
           </section>
